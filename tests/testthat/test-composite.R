@@ -94,6 +94,103 @@ make_force_definition <- function(path) {
   )
 }
 
+test_that("compositing requires years and two valid, ordered MMDD strings", {
+  path <- tempfile()
+  start <- "0601"
+  end <- "0630"
+  expect_error(hilandyn2_composite(path, years = 2020),
+    "window_start and window_end are required")
+  expect_error(hilandyn2_composite(path, years = 2020, window_start = start),
+    "window_start and window_end are required")
+  expect_error(hilandyn2_composite(path, years = 2020, window_end = end),
+    "window_start and window_end are required")
+  expect_error(hilandyn2_composite(path, window_start = start, window_end = end),
+    "years is required")
+  for (invalid in list(NULL, integer(0), NA, Inf, 1969, 10000, 2020.5, "2020")) {
+    expect_error(
+      hilandyn2_composite(path, years = invalid, window_start = start, window_end = end),
+      "years must be a non-empty vector of whole years"
+    )
+  }
+  for (invalid in list(
+    NULL, NA_character_, c(start, end), as.Date("2020-06-01"), 601L,
+    "invalid", "06/01", "601", "0601\n", "2020-06-01"
+  )) {
+    expect_error(
+      hilandyn2_composite(path, years = 2020, window_start = invalid, window_end = end),
+      "window_start must be an MMDD string"
+    )
+  }
+  expect_error(
+    hilandyn2_composite(path, years = 2020, window_start = start, window_end = NULL),
+    "window_end must be an MMDD string"
+  )
+  expect_error(
+    hilandyn2_composite(path, years = 2020, window_start = end, window_end = start),
+    "window_end must be on or after window_start within each year"
+  )
+  expect_error(
+    hilandyn2_composite(path, years = 2020:2021, window_start = "0229", window_end = "0301"),
+    "window_start is not a valid date in year\\(s\\): 2021"
+  )
+  expect_error(
+    hilandyn2_composite(path, years = 2020, window_start = "0101", window_end = "0230"),
+    "window_end is not a valid date"
+  )
+  expect_error(
+    hilandyn2_composite(path, years = 2020:2021, window_start = "0228",
+      window_end = "0301", n_bins = 3L),
+    "n_bins cannot exceed the number of days in any requested compositing window"
+  )
+})
+
+test_that("MMDD bounds select and bin each requested year independently", {
+  root <- tempfile("force_root_")
+  dir.create(root)
+  make_force_definition(root)
+  make_datacube(
+    c(99, 1, 9, 99, 30, 40, 99),
+    as.Date(c("2020-05-31", "2020-06-01", "2020-06-30", "2021-06-15",
+      "2022-06-01", "2022-06-30", "2022-07-01")),
+    output_dir = file.path(root, "X0000_Y0000")
+  )
+
+  output <- tempfile("force_output_")
+  for (out_file in list(NULL, output)) {
+    result <- hilandyn2_composite(
+      root,
+      years = c(2022L, 2020L, 2022L),
+      window_start = "0601",
+      window_end = "0630",
+      n_bins = 2L,
+      out_file = out_file
+    )
+    expect_equal(as.numeric(terra::values(result$reflectance)),
+      rep(c(1, 9, 30, 40), each = 10L))
+    expect_equal(as.numeric(terra::values(result$information)[1, c(4, 10, 16, 22)]),
+      c(2020, 2020, 2022, 2022))
+    if (!is.null(out_file)) {
+      expect_identical(substr(basename(terra::sources(result$reflectance)), 1L, 8L),
+        c("20200608", "20200623", "20220608", "20220623"))
+    }
+  }
+})
+
+test_that("the days tolerance must be one finite non-negative number", {
+  for (invalid in list(-1, Inf, NA_real_, NaN, "1", NULL, c(0, 1), 1i)) {
+    expect_error(
+      hilandyn2_composite(
+        tempfile(),
+        years = 2020,
+        window_start = "0601",
+        window_end = "0630",
+        days_tolerance = invalid
+      ),
+      "days_tolerance must be one finite non-negative number"
+    )
+  }
+})
+
 test_that("zero-byte composite outputs are removed", {
   directory <- tempfile("zero_byte_outputs_")
   dir.create(directory)
@@ -142,8 +239,9 @@ test_that(
       result <- hilandyn2_composite(
         datacube,
         method = method,
-        start_date = as.Date("2020-06-01"),
-        end_date = as.Date("2020-06-30"),
+        years = 2020,
+        window_start = "0601",
+        window_end = "0630",
         num_threads = 1
       )
       expect_equal(
@@ -170,8 +268,9 @@ test_that(
         filtered <- hilandyn2_composite(
           datacube,
           method = method,
-          start_date = as.Date("2020-06-01"),
-          end_date = as.Date("2020-06-30"),
+          years = 2020,
+          window_start = "0601",
+          window_end = "0630",
           qai_bits = qai_bits,
           num_threads = 1
         )
@@ -199,7 +298,9 @@ test_that("weighted composites require matching DST files", {
     1,
     "TRUE"
   )) {
-    expect_error(hilandyn2_composite(tempfile(), use_weights = invalid),
+    expect_error(hilandyn2_composite(tempfile(),
+      years = 2020, window_start = "0601", window_end = "0630",
+      use_weights = invalid),
       "use_weights must be TRUE or FALSE")
   }
   dates <- as.Date(c(
@@ -208,6 +309,8 @@ test_that("weighted composites require matching DST files", {
     "2020-06-21",
     "2020-06-25"
   ))
+  start <- format(dates[1L], "%m%d")
+  end <- format(dates[4L], "%m%d")
   for (family in c("Sentinel-2", "Landsat")) {
     bands <- if (family == "Sentinel-2") 10L else 6L
     sensor <- if (family == "Sentinel-2") "SEN2A" else "LND08"
@@ -261,6 +364,9 @@ test_that("weighted composites require matching DST files", {
         expect_error(hilandyn2_composite(
           datacube,
           satellite_family = family,
+          years = 2020,
+          window_start = start,
+          window_end = end,
           method = method,
           use_weights = TRUE
         ), "use_weights = TRUE requires matching FORCE DST files")
@@ -268,6 +374,9 @@ test_that("weighted composites require matching DST files", {
       unweighted <- hilandyn2_composite(
         partial,
         satellite_family = family,
+        years = 2020,
+        window_start = start,
+        window_end = end,
         method = method,
         use_weights = FALSE
       )
@@ -279,6 +388,9 @@ test_that("weighted composites require matching DST files", {
       weighted <- hilandyn2_composite(
         complete,
         satellite_family = family,
+        years = 2020,
+        window_start = start,
+        window_end = end,
         method = method,
         use_weights = TRUE
       )
@@ -298,7 +410,9 @@ test_that("weighted composites require matching DST files", {
         satellite_family = family,
         method = method,
         use_weights = TRUE,
-        start_date = dates[4L]
+        years = 2020,
+        window_start = end,
+        window_end = end
       )
       expect_equal(
         as.numeric(terra::values(selected$reflectance)),
@@ -332,7 +446,9 @@ test_that("QAI screening validates bit positions and rejects selected flags", {
     matrix(4),
     1i
   )) {
-    expect_error(hilandyn2_composite(tempfile(), qai_bits = invalid),
+    expect_error(hilandyn2_composite(tempfile(),
+      years = 2020, window_start = "0601", window_end = "0630",
+      qai_bits = invalid),
       "qai_bits must be")
   }
 
@@ -378,9 +494,8 @@ test_that("QAI screening validates bit positions and rejects selected flags", {
         1L,
         0L,
         FALSE,
-        FALSE,
         1500,
-        15,
+        0,
         1L,
         qai_mask = mask
       )
@@ -417,8 +532,9 @@ test_that(
       satellite_family = "Landsat",
       method = "medoid",
       n_bins = 3,
-      start_date = as.Date("2020-06-01"),
-      end_date = as.Date("2020-06-30"),
+      years = 2020,
+      window_start = "0601",
+      window_end = "0630",
       out_file = output,
       num_threads = 1
     )
@@ -458,7 +574,7 @@ test_that(
 )
 
 test_that(
-  "hybrid bins reassign observations using temporal centres", {
+  "the tolerance controls when frequency assignments are corrected", {
     dates <- as.Date(c(
       "2020-06-01",
       "2020-06-02",
@@ -475,26 +591,30 @@ test_that(
       dates
     )
 
-    result <- hilandyn2_composite(
-      datacube,
-      method = "medoid",
-      n_bins = 2,
-      bin_method = "hybrid",
-      start_date = as.Date("2020-06-01"),
-      end_date = as.Date("2020-06-30"),
-      hybrid_max_days = 1,
-      num_threads = 1
-    )
-    result_values <- terra::values(result$reflectance)[1,
-      ]
+    composite <- function(...) {
+      hilandyn2_composite(
+        datacube,
+        method = "medoid",
+        n_bins = 2L,
+        years = 2020,
+        window_start = "0601",
+        window_end = "0630",
+        ...
+      )
+    }
+    temporal <- composite()
+    corrected <- composite(days_tolerance = 19)
+    balanced <- composite(days_tolerance = 20)
+    nobs <- function(result) {
+      as.numeric(terra::values(result$information)[1, c(2L, 8L)])
+    }
 
+    expect_equal(nobs(temporal), c(3, 1))
+    expect_equal(nobs(corrected), c(3, 1))
+    expect_equal(nobs(balanced), c(2, 2))
     expect_equal(
-      as.numeric(result_values[1:10]),
-      rep(3, 10)
-    )
-    expect_equal(
-      as.numeric(result_values[11:20]),
-      rep(9, 10)
+      as.numeric(terra::values(corrected$reflectance)),
+      rep(c(3, 9), each = 10L)
     )
   }
 )

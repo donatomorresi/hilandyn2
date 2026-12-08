@@ -12,11 +12,12 @@ hilandyn2_win(
   nr,
   ts_ids,
   cng_dir,
+  nb_change_min = NULL,
   cell_weights = TRUE,
   ts_len_min = 16L,
   gap_len_max = 2L,
   noise_zscore = 3,
-  wavelet_filters = c("LA4", "LA6", "LA8"),
+  wavelet_filters = c("LA4", "LA6", "LA8", "LA10"),
   wavelet_level = NULL,
   wavelet_filter_penalty = 0.1,
   acf_min = 0.2,
@@ -60,7 +61,17 @@ two-digit position within the year. See the example for more details.}
 \item{cng_dir}{numeric vector of length \code{nr}. Direction of
 disturbance-related change for each row of \code{x}: 1 for an increase
 and -1 for a decrease from pre-change to post-change observations.
-Repeat each band's direction \code{nc} times for a multi-cell kernel.}
+Repeat each band's direction \code{nc} times for a multi-cell kernel.
+Direction is determined by pairing post-change observations in the
+changepoint year with observations at the same within-year positions in
+the previous year, within the neighboring changepoint bounds. When no
+pairs are available, the changepoint is classified as other change (9).}
+
+\item{nb_change_min}{Minimum number of bands or indices whose change
+direction must agree at the focal cell to classify a changepoint as
+disturbance or greening. Must be an integer from 1 to the number of analysed
+bands and indices. \code{NULL} (the default) requires all analysed bands
+and indices.}
 
 \item{cell_weights}{logical. Whether to compute cell-based weights within the
 spatial kernel.}
@@ -222,7 +233,7 @@ for (i in seq_along(s2_windows)) {
       nr = length(bands) * nc, ts_ids = ts_ids, cng_dir = cng_dir,
       cell_weights = TRUE, sd_method = "mean_abs_dev",
       noise_zscore = 99, th_min = 1.4, th_max = 1.4,
-      wavelet_filters = c("LA4", "LA6", "LA8"), wavelet_level = level,
+      wavelet_filters = c("LA4", "LA6", "LA8", "LA10"), wavelet_level = level,
       sgn_mat_out = TRUE, est_mat_out = TRUE, verbose = FALSE
     )
   })

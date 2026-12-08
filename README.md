@@ -41,6 +41,13 @@ segmentation threshold.
 
 `hilandyn2_composite()` provides pixel-wise image compositing methods based on 
 the medoid (Flood, 2013) and geometric median (Roberts *et al.*, 2017).
+Supply `years` (for example, `2020:2024`) and the inclusive bounds of the annual
+compositing window as `MMDD` strings, such as `window_start = "0601"` and
+`window_end = "0930"`. Each year is composited independently using the same
+window across all selected tiles.
+By default (`days_tolerance = 0`), bins use only their date boundaries. A
+positive tolerance enables hybrid binning, balancing observation counts first and
+then correcting assignments that fall too far from their bin centre.
 Observation-based weights can be used to reduce intra-annual spectral 
 variability. Gap-filling, noise filtering, and seasonal adjustment are performed 
 before temporal segmentation. Seasonal adjustment leverages the maximal overlap 

@@ -9,15 +9,15 @@ hilandyn2_composite(
   satellite_family = c("Sentinel-2", "Landsat"),
   tiles = NULL,
   aoi = NULL,
-  start_date = NULL,
-  end_date = NULL,
+  years,
+  window_start,
+  window_end,
   qai_bits = c(0L, 1L, 2L, 3L, 4L, 8L, 9L),
   method = c("medoid", "geomedian"),
   use_weights = FALSE,
   cloud_distance = 1500,
-  bin_method = c("temporal", "hybrid"),
   n_bins = 1L,
-  hybrid_max_days = 30,
+  days_tolerance = 0,
   out_file = NULL,
   overwrite = FALSE,
   gdal_options = c("COMPRESS=ZSTD", "BIGTIFF=YES"),
@@ -51,9 +51,14 @@ Shapefile), or a \code{SpatVector}. Available tiles intersecting the AOI are
 derived from \code{datacube-definition.prj}. If both \code{tiles} and \code{aoi} are
 supplied, only explicitly named tiles intersecting the AOI are processed.}
 
-\item{start_date, end_date}{Bounds of the compositing interval. They default
-to
-the first and last acquisition dates.}
+\item{years}{Required numeric vector of whole calendar years (1970 to 9999),
+for example \code{2020:2024}. Years are processed in chronological order and
+repeated years are ignored.}
+
+\item{window_start, window_end}{Required inclusive start and end of the
+annual compositing window as \code{MMDD} strings, for example \code{"0601"} and
+\code{"0930"}. The bounds must be valid and ordered within every requested
+year. The same window is used for every selected tile.}
 
 \item{qai_bits}{Integer vector of zero-based FORCE QAI bit positions to
 reject, between 0 and 15. Defaults to \code{c(0, 1, 2, 3, 4, 8, 9)}; see
@@ -75,15 +80,14 @@ an error. When \code{FALSE}, DST files are not used or required.}
 evaluated, in the units of the FORCE DST product. Used only when
 \code{use_weights = TRUE}.}
 
-\item{bin_method}{Either \code{"temporal"} or \code{"hybrid"}. Temporal bins divide
-the requested date interval. Hybrid bins start with balanced numbers of
-valid observations and reassign observations that are too far from their
-temporal-bin centre.}
+\item{n_bins}{Positive integer number of output bins per year.}
 
-\item{n_bins}{Positive integer number of output bins.}
-
-\item{hybrid_max_days}{Maximum distance from the initially assigned bin
-centre before a hybrid-bin observation is reassigned.}
+\item{days_tolerance}{Finite non-negative tolerance in days. The default of
+\code{0} assigns observations directly by the temporal bin boundaries. A
+positive value first distributes valid observations chronologically
+across bins with balanced counts. If the absolute distance from an
+observation to its assigned bin centre exceeds this tolerance, the
+observation is reassigned to the closest bin centre.}
 
 \item{out_file}{Optional path to an output FORCE data-cube
 root. The input \code{datacube-definition.prj} is copied to this directory and
@@ -111,7 +115,8 @@ Up to \code{num_cores * num_threads} computational threads can be active.}
 \value{
 For one tile, a list with \code{reflectance} and \code{information}
 \code{SpatRaster} objects. For multiple tiles, a named list of those product
-lists. Each bin is a separate FORCE-style file when \code{out_file} is supplied.
+lists. Within each product, bins are stacked in chronological order across
+years. Each bin is a separate FORCE-style file when \code{out_file} is supplied.
 Reflectance filenames use product type \code{MED} or \code{GEO}; paired \code{INF} files
 contain QAI, valid-observation count, representative acquisition DOY and
 year, difference from target DOY, and representative sensor ID.
@@ -125,7 +130,9 @@ contain its ten land-surface bands; Landsat 4/5/7/8/9 BOA must contain its
 six legacy bands. \code{satellite_family} selects either the \code{SEN} or \code{LND} FORCE
 acquisitions, allowing both families to coexist in a data cube.
 Acquisition dates are read from the leading \code{YYYYMMDD} component of each BOA
-filename. Only acquisitions within \code{start_date} and \code{end_date} are included.
+filename. Each requested year is composited separately using acquisitions
+within that year's compositing window. Every selected tile must have at
+least one BOA acquisition in each requested window.
 Bins without valid observations remain empty (\code{NA}). Each bin target date
 is its lower temporal midpoint. Consequently, a complete 30-day
 calendar-month bin is dated on the 15th.
@@ -133,9 +140,9 @@ Products follow the FORCE pattern \code{YYYYMMDD_LEVEL3_SENSOR_PRODUCT.tif}
 and are organized in FORCE tile directories. \code{INF} is always derived from the
 selected medoid, including when the reflectance product is GEO. Consequently,
 MED and GEO can coexist in one output data cube and share one
-method-independent
-\code{INF} file. Stable sensor IDs are SEN2A--SEN2D = 1--4 and LND04, LND05,
-LND07, LND08, LND09 = 1--5.
+method-independent \code{INF} file.
+Stable sensor IDs are SEN2A--SEN2D = 1--4 and LND04, LND05, LND07, LND08,
+LND09 = 1--5.
 }
 \section{Quality screening}{
 

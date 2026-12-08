@@ -1,5 +1,6 @@
 #define ARMA_WARN_LEVEL 1
 #include <RcppArmadillo.h>
+#include <algorithm>
 #include <chrono>
 #include <iomanip>
 #include <sstream>
@@ -459,44 +460,39 @@ denoise_res denoise_input(
 arma::mat pairwise_signs_window(
   const arma::mat& Y,
   arma::uword t,
-  arma::uword period,
-  double prev_cp = arma::datum::nan,
-  double next_cp = arma::datum::nan
+  const arma::uvec& ts_ids,
+  double prev_cp,
+  double next_cp
 ) {
-  arma::uword T = Y.n_cols; // time
-  arma::uword B = Y.n_rows; // bands
-  if (t >= T) return arma::mat(B, 0); // empty
-  
-  // pre window bounds (inclusive)
-  arma::uword pre_a = (t >= period) ? (t - period) : 0;
-  if (std::isfinite(prev_cp))
-    pre_a = std::max(pre_a, static_cast<arma::uword>(prev_cp) + 1);
-  arma::uword pre_b = (t == 0) ? 0 : (t - 1);
-  
-  // post window bounds (inclusive)
-  arma::uword post_a = t;
-  arma::uword post_b = std::min<arma::uword>(T - 1, t + period - 1);
-  if (std::isfinite(next_cp))
-    post_b = std::min(post_b, static_cast<arma::uword>(next_cp) - 1);
+  if (t == 0 || t >= Y.n_cols || ts_ids[t] < 100) {
+    return arma::mat(Y.n_rows, 0);
+  }
 
-  if (pre_a > pre_b || post_a > post_b) return arma::mat(B, 0);
-  
-  arma::uword pre_len  = pre_b  - pre_a  + 1;
-  arma::uword post_len = post_b - post_a + 1;
-  arma::uword L = std::min(pre_len, post_len);
-  if (L == 0) return arma::mat(B, 0);
-  
-  // Align the pair matching adjacent to the changepoint:
-  // use the LAST L points of pre and the FIRST L points of post.
-  arma::uword pre_start  = pre_b - L + 1;
-  arma::uword pre_end    = pre_b;
-  arma::uword post_start = post_a;
-  arma::uword post_end   = post_a + L - 1;
-  
-  arma::mat pre  = Y.cols(pre_start,  pre_end);   // B x L
-  arma::mat post = Y.cols(post_start, post_end);  // B x L
-  
-  return arma::sign(post - pre);
+  const arma::uword pre_start = std::isfinite(prev_cp) ?
+      static_cast<arma::uword>(prev_cp) + 1 : 0;
+  const arma::uword post_limit = std::isfinite(next_cp) ?
+      std::min(Y.n_cols, static_cast<arma::uword>(next_cp)) : Y.n_cols;
+  if (pre_start >= t || post_limit <= t) return arma::mat(Y.n_rows, 0);
+
+  const auto ids = ts_ids.begin();
+  const arma::uword next_year = (ts_ids[t] / 100 + 1) * 100;
+  const auto post_end = std::lower_bound(ids + t, ids + post_limit, next_year);
+  const auto pre_end = ids + t;
+  auto pre = std::lower_bound(ids + pre_start, pre_end, ts_ids[t] - 100);
+  if (pre == pre_end || *pre >= next_year - 100) return arma::mat(Y.n_rows, 0);
+
+  // Match each post-change time step to the same position in the previous year.
+  arma::mat signs(Y.n_rows, post_end - (ids + t), arma::fill::none);
+  arma::uword n_pairs = 0;
+  for (auto post = ids + t; post != post_end; ++post) {
+    const arma::uword prior_id = *post - 100;
+    while (pre != pre_end && *pre < prior_id) ++pre;
+    if (pre == pre_end) break;
+    if (*pre == prior_id) {
+      signs.col(n_pairs++) = arma::sign(Y.col(post - ids) - Y.col(pre - ids));
+    }
+  }
+  return signs.head_cols(n_pairs);
 }
 
 

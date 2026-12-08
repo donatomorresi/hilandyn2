@@ -56,7 +56,7 @@ denoise_res denoise_input(
 arma::mat pairwise_signs_window(
   const arma::mat& Y,
   arma::uword t,
-  arma::uword period,
+  const arma::uvec& ts_ids,
   double prev_cp,
   double next_cp
 );

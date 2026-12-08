@@ -1,8 +1,8 @@
 Package: hilandyn2
 Type: Package
 Title: High-dimensional detection of Landscape Dynamics 2
-Version: 1.1.0
-Date: 2026-09-28
+Version: 1.2.1.9000
+Date: 2026-10-10
 Authors@R: c(
     person(
         "Donato", "Morresi", email = "donato.morresi@gmail.com",
@@ -42,5 +42,4 @@ NeedsCompilation: yes
 Author: Donato Morresi [aut, cre] (<https://orcid.org/0000-0002-3545-872X>),
     Hyeyoung Maeng [aut] (<https://orcid.org/0000-0001-7835-5862>)
 Maintainer: Donato Morresi <donato.morresi@gmail.com>
-Config/roxygen2/version: 8.1.0
-
+Config/roxygen2/version: 8.1.1

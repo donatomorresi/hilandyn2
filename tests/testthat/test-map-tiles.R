@@ -134,7 +134,8 @@ test_that("vector AOI output retains the cropped target geometry", {
     tiles = "X0000_Y0000",
     include_adjacent = FALSE,
     roi_vec = aoi_file,
-    ts_ids = as.numeric(paste0(2017:2032, "01")),
+    years = 2017:2032,
+    year_nobs = 1L,
     spectral_bands = character(0),
     spectral_indices = "NDVI",
     num_cores = 1L,
@@ -156,4 +157,68 @@ test_that("vector AOI output retains the cropped target geometry", {
     res = TRUE,
     stopOnError = FALSE
   ))
+})
+
+test_that("mapping selects requested years and numbers composites after date filtering", {
+  root <- make_map_tile_data(steps = 17L)
+  years <- 2017:2032
+  for (tile in list.dirs(root, full.names = TRUE, recursive = FALSE)) {
+    expect_true(all(file.copy(
+      file.path(tile, paste0(years, "0701_LEVEL3_SEN2L_MED.tif")),
+      file.path(tile, paste0(years, "0715_LEVEL3_SEN2L_MED.tif"))
+    )))
+  }
+  july_ids <- years * 100L + 1L
+  out <- tempfile("map_window_")
+  fit <- function(
+    nobs = 2L,
+    tiles = c("X0000_Y0000", "X0001_Y0000"),
+    output = out,
+    ...
+  ) {
+    hilandyn2_map(
+      FORCE_datacube = root,
+      years = years,
+      year_nobs = nobs,
+      satellite_family = "Sentinel-2",
+      composite_product = "MED",
+      out_path = output,
+      tiles = tiles,
+      spectral_bands = character(0),
+      spectral_indices = "NDVI",
+      win_side = 3L,
+      cell_weights = FALSE,
+      rmse_out = FALSE,
+      est_mat_out = FALSE,
+      wavelet_level = 0L,
+      ...
+    )
+  }
+  full <- fit()
+  filtered <- fit(1L, window_start = "0715", window_end = "0715")
+  expect_true("CPT_ID_201802" %in% names(full[[1L]]))
+  expect_false("CPT_ID_203301" %in% names(full[[1L]]))
+  for (tile in filtered) {
+    expect_identical(
+      names(tile)[startsWith(names(tile), "CPT_ID_")],
+      paste0("CPT_ID_", july_ids)
+    )
+  }
+  expect_length(list.files(out, pattern = "\\.tif$", recursive = TRUE), 4L)
+  expect_warning(fit(1L, tiles = "X0000_Y0000"), "2017: 2", fixed = TRUE)
+  expect_warning(
+    mismatch <- fit(
+      2L,
+      tiles = "X0000_Y0000",
+      output = tempfile("map_window_mismatch_"),
+      window_start = "0715",
+      window_end = "0715"
+    ),
+    "2017: 1",
+    fixed = TRUE
+  )
+  expect_identical(
+    names(mismatch)[startsWith(names(mismatch), "CPT_ID_")],
+    paste0("CPT_ID_", july_ids)
+  )
 })

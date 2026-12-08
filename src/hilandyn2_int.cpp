@@ -35,6 +35,7 @@ arma::vec hilandyn2_int_cpp(
   const arma::uword gap_len_max,
   const std::string sd_method,
   const arma::vec cng_dir,
+  const arma::uword nb_change_min,
   const double noise_zscore,
   const std::vector<std::string>& wavelet_filters,
   const arma::sword wavelet_level,
@@ -64,7 +65,6 @@ arma::vec hilandyn2_int_cpp(
   }
   
   // positional indices
-  const arma::uword hnb = nb == 1 ? 1 : nb / 2;
   arma::uword hnc = (nc - 1) / 2;
   arma::uvec row_ind = arma::regspace<arma::uvec>(0, nr - 1);
   arma::umat ind_mat = arma::reshape(row_ind, nc, nb);
@@ -362,7 +362,7 @@ arma::vec hilandyn2_int_cpp(
                                      : arma::datum::nan;
       next_cpt = cpt.in_range(i + 1) ? static_cast<double>(cpt(i + 1))
                                      : arma::datum::nan;
-      cng_sgn_mat = pairwise_signs_window(X, cpti, period, prev_cpt, next_cpt);
+      cng_sgn_mat = pairwise_signs_window(X, cpti, ts_ids, prev_cpt, next_cpt);
       cng_dir_cpti = majority_vote_sign(cng_sgn_mat);
       
       cnd_d_mat(row_ind) = cng_dir_cpti == cng_dir;
@@ -378,10 +378,10 @@ arma::vec hilandyn2_int_cpp(
         rel_mag_med[cpti] = arma::median(arma::abs(rel_mag_ci(fin)));
       }
       
-      if (cnd_d[hnc] >= hnb) {
+      if (cnd_d[hnc] >= nb_change_min) {
         cpt_id[cpti] = 101;    // disturbance
       }
-      else if (cnd_g[hnc] >= hnb) {
+      else if (cnd_g[hnc] >= nb_change_min) {
         cpt_id[cpti] = 102;    // greening
       }
       else {
@@ -507,6 +507,7 @@ arma::mat hilandyn2_map_cpp(
   const arma::uword gap_len_max,
   const std::string& sd_method,
   const arma::vec& cng_dir,
+  const arma::uword nb_change_min,
   const double noise_zscore,
   const std::vector<std::string>& wavelet_filters,
   const arma::sword wavelet_level,
@@ -606,6 +607,7 @@ arma::mat hilandyn2_map_cpp(
             Xi, nb, nc, nt, nr, ts_ids, cell_weights, rmse_out, len_seg_out,
             slo_seg_out, bln_mat_out, zsc_mat_out, mag_mat_out, sgn_mat_out,
             est_mat_out, nout, ts_len_min, gap_len_max, sd_method, cng_dir,
+            nb_change_min,
             noise_zscore, wavelet_filters, wavelet_level,
             wavelet_filter_penalty, acf_min, th_min, th_max, dBIC_min,
             seg_len_min, cpt_max, /*verbose*/ false);

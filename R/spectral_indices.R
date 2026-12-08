@@ -225,8 +225,8 @@
   path,
   use_weights,
   satellite_family,
-  start_date = NULL,
-  end_date = NULL
+  start_date,
+  end_date
 ) {
   if (!is.character(path) ||
     length(path) != 1L || is.na(path) ||
@@ -301,31 +301,7 @@
   if (anyNA(dates)) {
     stop("FORCE BOA filenames contain invalid acquisition dates", call. = FALSE)
   }
-  normalize_bound <- function(value, label) {
-    if (is.null(value))
-      return(NULL)
-    value <- as.Date(value)
-    if (length(value) != 1L || is.na(value)) {
-      stop(
-        label,
-        " must be NULL or one valid date",
-        call. = FALSE
-      )
-    }
-    value
-  }
-  start_date <- normalize_bound(start_date, "start_date")
-  end_date <- normalize_bound(end_date, "end_date")
-  if (!is.null(start_date) &&
-    !is.null(end_date) &&
-    end_date < start_date) {
-    stop("start_date and end_date must define a valid interval", call. = FALSE)
-  }
-  selected <- rep(TRUE, length(dates))
-  if (!is.null(start_date))
-    selected <- selected & dates >= start_date
-  if (!is.null(end_date))
-    selected <- selected & dates <= end_date
+  selected <- dates >= start_date & dates <= end_date
   if (!any(selected)) {
     stop(
       "FORCE_datacube contains no BOA acquisitions in the requested interval",

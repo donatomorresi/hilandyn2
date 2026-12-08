@@ -26,12 +26,26 @@
 #' whether observations from neighbouring tiles contribute to the analysis at
 #' tile boundaries.
 #'
+#' In output time IDs, the first four digits give the year. The last two give
+#' the composite's position among those retained for that year. For example,
+#' `202406` is the sixth retained composite of 2024.
+#'
 #' @param FORCE_datacube Character string. Path to the tiled FORCE data-cube
 #'   root.
-#' @param ts_ids numeric vector. Unique identifiers of six-digits associated
-#'   with each time step in the input time series. Values should contain the
-#'   four-digit year followed by a two-digit value associated with the month.
-#'   See the example for more details.
+#' @param years Increasing vector of unique four-digit years to analyse.
+#'   Composite files outside these years are excluded.
+#' @param year_nobs Expected number of composites per year for the analysis,
+#'   an integer from 1 to 99. The count includes all composites in each
+#'   requested year, or only those inside the date window when supplied.
+#'   If a tile's count differs in any year, the function warns and uses the
+#'   available composites.
+#'   Keep slots with missing observations as composites with NoData.
+#' @param window_start,window_end Optional inclusive annual analysis bounds as
+#'   `MMDD` strings, for example `"0601"` and `"0930"`. Supply both in
+#'   calendar order within the year, or leave both `NULL` to use all composites.
+#'   Dates come from the leading `YYYYMMDD` in the FORCE filenames. Time IDs
+#'   are assigned after filtering. When writing to disk, the output filename
+#'   includes the window bounds.
 #' @param satellite_family Character string selecting either `"Sentinel-2"` or
 #'   `"Landsat"` files. This is required because both families may coexist in a
 #'   FORCE data cube.
@@ -71,11 +85,19 @@
 #'   spectral variables. When indices are requested, it may describe either
 #'   only `spectral_bands` (index directions are appended automatically) or all
 #'   selected bands and indices.
+#'   Direction is determined by pairing post-change observations in the
+#'   changepoint year with observations at the same within-year positions in
+#'   the previous year, within the neighboring changepoint bounds. When no
+#'   pairs are available, the changepoint is classified as other change (9).
 #' @param include_adjacent Logical; use all available touching tiles to populate
 #'   the spatial-window extension. If `FALSE`, cells outside each target tile
 #'   are filled with `NA`.
 #' @param win_side integer. Width (in cells) of the spatial kernel used to
 #'   extract input data from rasters. Must be an odd number.
+#' @param nb_change_min Minimum number of bands or indices whose change
+#'   direction must agree at the focal cell to classify a changepoint as
+#'   disturbance or greening. Must be an integer from 1 to the number of analysed
+#'   bands and indices. `NULL` (the default) requires all analysed bands and indices.
 #' @param cell_weights logical. Enable or disable the use of cell-based weights
 #'   within the spatial kernel. A similarity measure based on the Spectral Angle
 #'   Mapper method is computed for every neighboring cell with respect to the
@@ -201,17 +223,15 @@
 #' \dontrun{
 #' # Use a FORCE Level-3 Sentinel-2 data cube containing GEO composites.
 #' # Replace the paths and tile ID with those of your data cube.
-#' # This example assumes four composites per year (June to September),
-#' # ordered as within-year positions 01 to 04, from 2016 through 2025.
-#' time_steps <- as.numeric(paste0(rep(2016:2025, each = 4),
-#'                                 sprintf("%02d", rep(1:4, times = 10))))
+#' # This example assumes four composites per year.
 #' rsout <- hilandyn2_map(
 #'   FORCE_datacube = "path/to/Sentinel2_FORCE_datacube",
+#'   years = 2016:2025,
+#'   year_nobs = 4L,
 #'   satellite_family = "Sentinel-2",
 #'   composite_product = "GEO",
 #'   tiles = "X0000_Y0000",
 #'   spectral_indices = c("NBR", "MSI", "CRSWIR", "CRRE", "NMDI"),
-#'   ts_ids = time_steps,
 #'   win_side = 3L,
 #'   wavelet_level = NULL, # automatic seasonal adjustment
 #'   out_path = "path/to/hilandyn2_output",
@@ -232,7 +252,10 @@
 
 hilandyn2_map <- function(
   FORCE_datacube,
-  ts_ids,
+  years,
+  year_nobs,
+  window_start = NULL,
+  window_end = NULL,
   satellite_family = c("Sentinel-2", "Landsat"),
   composite_product = NULL,
   tiles = NULL,
@@ -242,13 +265,14 @@ hilandyn2_map <- function(
   spectral_indices = NULL,
   rescale_reflectance = TRUE,
   cng_dir = NULL,
+  nb_change_min = NULL,
   include_adjacent = TRUE,
   win_side = 3L,
   cell_weights = TRUE,
   ts_len_min = 16L,
   gap_len_max = 2L,
   noise_zscore = 3,
-  wavelet_filters = c("LA4", "LA6", "LA8"),
+  wavelet_filters = c("LA4", "LA6", "LA8", "LA10"),
   wavelet_level = NULL,
   wavelet_filter_penalty = 0.1,
   acf_min = 0.2,
@@ -276,6 +300,7 @@ hilandyn2_map <- function(
   debug = FALSE
 ) {
 
+  date_window <- .input_composite_window(window_start, window_end)
   map_arguments <- list(
     roi_vec = roi_vec,
     raster_mask = raster_mask,
@@ -292,6 +317,7 @@ hilandyn2_map <- function(
     gap_len_max = gap_len_max,
     sd_method = sd_method,
     cng_dir = cng_dir,
+    nb_change_min = nb_change_min,
     noise_zscore = noise_zscore,
     wavelet_filters = wavelet_filters,
     wavelet_level = wavelet_level,
@@ -312,7 +338,9 @@ hilandyn2_map <- function(
     composite_product = composite_product,
     out_path = out_path,
     temp_dir = temp_dir,
-    ts_ids = ts_ids,
+    years = years,
+    year_nobs = year_nobs,
+    date_window = date_window,
     tiles = tiles,
     spectral_bands = spectral_bands,
     spectral_indices = spectral_indices,
@@ -350,8 +378,9 @@ hilandyn2_map <- function(
   gap_len_max = 2L,
   sd_method = "mean_abs_dev",
   cng_dir = NULL,
+  nb_change_min = NULL,
   noise_zscore = 3,
-  wavelet_filters = c("LA4", "LA6", "LA8"),
+  wavelet_filters = c("LA4", "LA6", "LA8", "LA10"),
   wavelet_level = NULL,
   wavelet_filter_penalty = 0.1,
   acf_min = 0.2,
@@ -367,7 +396,8 @@ hilandyn2_map <- function(
   spectral_bands = NULL,
   spectral_indices = NULL,
   rescale_reflectance = TRUE,
-  analysis_spec = NULL
+  analysis_spec = NULL,
+  window_suffix = ""
 ) {
 
   num_copies <- as.integer(num_copies)
@@ -489,6 +519,7 @@ hilandyn2_map <- function(
   }
 
   nb <- length(first_step_names)
+  nb_change_min <- .resolve_nb_change_min(nb_change_min, nb)
   n_lyrs <- nb * nt
 
   cng_dir <- .resolve_change_directions(
@@ -602,7 +633,8 @@ hilandyn2_map <- function(
       out_path,
       nb,
       nc,
-      ts_ids
+      ts_ids,
+      window_suffix
     )
     wopt = list(
       filetype = "GTiff",
@@ -749,6 +781,7 @@ hilandyn2_map <- function(
       gap_len_max,
       sd_method,
       cng_dir,
+      nb_change_min,
       noise_zscore,
       wavelet_filters,
       wavelet_level,

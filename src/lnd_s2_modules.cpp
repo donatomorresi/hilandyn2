@@ -464,10 +464,9 @@ arma::vec composite_cell(
   const arma::uvec& target_doys,
   arma::uword bins,
   int method,
-  bool hybrid_binning,
   bool use_weights,
   double requested_distance,
-  double hybrid_max_days,
+  double days_tolerance,
   const unsigned int qai_mask
 ) {
   const arma::uword input_layers = spectral_bands + (use_weights ? 2 : 1);
@@ -519,7 +518,7 @@ arma::vec composite_cell(
   arma::uvec assignment(
       spectra.n_cols,
       arma::fill::value(std::numeric_limits<arma::uword>::max()));
-  if (!hybrid_binning) {
+  if (days_tolerance == 0.0) {
     for (arma::uword bin = 0; bin < bins; ++bin) {
       assignment.elem(arma::find((days >= intervals(bin, 0)) &&
         (days <= intervals(bin, 1)))).fill(bin);
@@ -539,7 +538,7 @@ arma::vec composite_cell(
       assignment * spectra.n_cols + observation_indices;
     const arma::vec assigned_distances =
       temporal_distances.elem(assigned_indices);
-    const arma::uvec move = arma::find(assigned_distances > hybrid_max_days);
+    const arma::uvec move = arma::find(assigned_distances > days_tolerance);
     if (!move.is_empty()) {
       const arma::uvec closest = arma::index_min(temporal_distances, 1);
       assignment.elem(move) = closest.elem(move);
@@ -728,10 +727,9 @@ arma::mat force_composite_chunk_impl(
   const arma::uvec& target_doys,
   const arma::uword bins,
   const int method,
-  const bool hybrid_binning,
   const bool use_weights,
   const double requested_distance,
-  const double hybrid_max_days,
+  const double days_tolerance,
   const int num_threads,
   const unsigned int qai_mask
 ) {
@@ -745,6 +743,9 @@ arma::mat force_composite_chunk_impl(
   }
   if (bins == 0) {
     Rcpp::stop("composite output must contain at least one bin");
+  }
+  if (!std::isfinite(days_tolerance) || days_tolerance < 0.0) {
+    Rcpp::stop("days_tolerance must be one finite non-negative number");
   }
   if (qai_mask > 65535u) {
     Rcpp::stop("qai_mask must fit within 16 QAI bits");
@@ -779,8 +780,7 @@ arma::mat force_composite_chunk_impl(
     output.row(row) = composite_cell(input.row(row), spectral_bands,
       acquisition_days, acquisition_doys, acquisition_years,
       acquisition_sensors, intervals, target_days, target_doys, bins,
-      method, hybrid_binning, use_weights,
-      requested_distance, hybrid_max_days, qai_mask).t();
+      method, use_weights, requested_distance, days_tolerance, qai_mask).t();
   }
   return output;
 }
@@ -800,10 +800,9 @@ arma::mat force_composite_chunk_cpp(
   const arma::uvec& target_doys,
   const arma::uword bins,
   const int method,
-  const bool hybrid_binning,
   const bool use_weights,
   const double requested_distance,
-  const double hybrid_max_days,
+  const double days_tolerance,
   const int num_threads,
   const unsigned int qai_mask = 799
 ) {
@@ -811,7 +810,7 @@ arma::mat force_composite_chunk_cpp(
     values, input_rows, input_columns, spectral_bands,
     acquisition_days, acquisition_doys, acquisition_years,
     acquisition_sensors, intervals, target_days, target_doys, bins,
-    method, hybrid_binning, use_weights, requested_distance,
-    hybrid_max_days, num_threads, qai_mask
+    method, use_weights, requested_distance, days_tolerance, num_threads,
+    qai_mask
   );
 }

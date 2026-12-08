@@ -6,7 +6,10 @@
 \usage{
 hilandyn2_map(
   FORCE_datacube,
-  ts_ids,
+  years,
+  year_nobs,
+  window_start = NULL,
+  window_end = NULL,
   satellite_family = c("Sentinel-2", "Landsat"),
   composite_product = NULL,
   tiles = NULL,
@@ -16,13 +19,14 @@ hilandyn2_map(
   spectral_indices = NULL,
   rescale_reflectance = TRUE,
   cng_dir = NULL,
+  nb_change_min = NULL,
   include_adjacent = TRUE,
   win_side = 3L,
   cell_weights = TRUE,
   ts_len_min = 16L,
   gap_len_max = 2L,
   noise_zscore = 3,
-  wavelet_filters = c("LA4", "LA6", "LA8"),
+  wavelet_filters = c("LA4", "LA6", "LA8", "LA10"),
   wavelet_level = NULL,
   wavelet_filter_penalty = 0.1,
   acf_min = 0.2,
@@ -54,10 +58,22 @@ hilandyn2_map(
 \item{FORCE_datacube}{Character string. Path to the tiled FORCE data-cube
 root.}
 
-\item{ts_ids}{numeric vector. Unique identifiers of six-digits associated
-with each time step in the input time series. Values should contain the
-four-digit year followed by a two-digit value associated with the month.
-See the example for more details.}
+\item{years}{Increasing vector of unique four-digit years to analyse.
+Composite files outside these years are excluded.}
+
+\item{year_nobs}{Expected number of composites per year for the analysis,
+an integer from 1 to 99. The count includes all composites in each
+requested year, or only those inside the date window when supplied.
+If a tile's count differs in any year, the function warns and uses the
+available composites.
+Keep slots with missing observations as composites with NoData.}
+
+\item{window_start,window_end}{Optional inclusive annual analysis bounds as
+\code{MMDD} strings, for example \code{"0601"} and \code{"0930"}. Supply both in
+calendar order within the year, or leave both \code{NULL} to use all composites.
+Dates come from the leading \code{YYYYMMDD} in the FORCE filenames. Time IDs
+are assigned after filtering. When writing to disk, the output filename
+includes the window bounds.}
 
 \item{satellite_family}{Character string selecting either \code{"Sentinel-2"} or
 \code{"Landsat"} files. This is required because both families may coexist in a
@@ -105,7 +121,11 @@ integer-scaled Level-3 composites.}
 direction (either +1 or -1) of disturbance-related change for the selected
 spectral variables. When indices are requested, it may describe either
 only \code{spectral_bands} (index directions are appended automatically) or all
-selected bands and indices.}
+selected bands and indices.
+Direction is determined by pairing post-change observations in the
+changepoint year with observations at the same within-year positions in
+the previous year, within the neighboring changepoint bounds. When no
+pairs are available, the changepoint is classified as other change (9).}
 
 \item{include_adjacent}{Logical; use all available touching tiles to populate
 the spatial-window extension. If \code{FALSE}, cells outside each target tile
@@ -113,6 +133,12 @@ are filled with \code{NA}.}
 
 \item{win_side}{integer. Width (in cells) of the spatial kernel used to
 extract input data from rasters. Must be an odd number.}
+
+\item{nb_change_min}{Minimum number of bands or indices whose change
+direction must agree at the focal cell to classify a changepoint as
+disturbance or greening. Must be an integer from 1 to the number of analysed
+bands and indices. \code{NULL} (the default) requires all analysed bands
+and indices.}
 
 \item{cell_weights}{logical. Enable or disable the use of cell-based weights
 within the spatial kernel. A similarity measure based on the Spectral Angle
@@ -275,22 +301,24 @@ composite per time step. If more than one composite product is present,
 select it with \code{composite_product}. The \code{include_adjacent} argument controls
 whether observations from neighbouring tiles contribute to the analysis at
 tile boundaries.
+
+In output time IDs, the first four digits give the year. The last two give
+the composite's position among those retained for that year. For example,
+\code{202406} is the sixth retained composite of 2024.
 }
 \examples{
 \dontrun{
 # Use a FORCE Level-3 Sentinel-2 data cube containing GEO composites.
 # Replace the paths and tile ID with those of your data cube.
-# This example assumes four composites per year (June to September),
-# ordered as within-year positions 01 to 04, from 2016 through 2025.
-time_steps <- as.numeric(paste0(rep(2016:2025, each = 4),
-                                sprintf("\%02d", rep(1:4, times = 10))))
+# This example assumes four composites per year.
 rsout <- hilandyn2_map(
   FORCE_datacube = "path/to/Sentinel2_FORCE_datacube",
+  years = 2016:2025,
+  year_nobs = 4L,
   satellite_family = "Sentinel-2",
   composite_product = "GEO",
   tiles = "X0000_Y0000",
   spectral_indices = c("NBR", "MSI", "CRSWIR", "CRRE", "NMDI"),
-  ts_ids = time_steps,
   win_side = 3L,
   wavelet_level = NULL, # automatic seasonal adjustment
   out_path = "path/to/hilandyn2_output",

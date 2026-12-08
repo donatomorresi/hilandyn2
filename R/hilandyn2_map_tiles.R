@@ -5,7 +5,8 @@
   composite_product = NULL,
   out_path = NULL,
   temp_dir = NULL,
-  ts_ids,
+  years,
+  year_nobs,
   tiles = NULL,
   spectral_bands = NULL,
   spectral_indices = NULL,
@@ -15,9 +16,11 @@
   num_threads = 1L,
   num_copies = 16L,
   overwrite = FALSE,
-  map_arguments = list()
+  map_arguments = list(),
+  date_window = NULL
 ) {
 
+  .validate_composite_schedule(years, year_nobs)
   satellite_family <- match.arg(satellite_family)
   product <- .force_map_composite_spec(
     FORCE_datacube,
@@ -130,6 +133,11 @@
     product$pattern,
     "FORCE_datacube"
   )
+  if (!is.null(date_window)) {
+    map_arguments$window_suffix <- paste0(
+      "_WIN_", date_window[1L], "_", date_window[2L]
+    )
+  }
 
   tasks <- lapply(target_names, function(tile) {
     neighbors <- if (include_adjacent) {
@@ -137,10 +145,48 @@
     } else {
       tile
     }
+    tile_files <- force_files[neighbors]
+    target_files <- tile_files[[tile]]
+    dates <- .input_composite_dates(
+      substr(basename(target_files), 1L, 8L),
+      paste("Composite filenames in tile", tile)
+    )
+    year_index <- match(as.integer(format(dates, "%Y")), years)
+    keep <- !is.na(year_index)
+    if (!is.null(date_window)) {
+      keep <- keep & .input_composites_in_window(dates, date_window)
+    }
+    counts <- tabulate(year_index[keep], nbins = length(years))
+    if (any(counts > 99L)) {
+      stop("Tile ", tile, " has more than 99 selected composites in a year",
+           call. = FALSE)
+    }
+    if (!any(keep) || sum(counts) < map_arguments$ts_len_min) {
+      stop("Fewer than ts_len_min time steps are available for tile ", tile,
+           call. = FALSE)
+    }
+    wrong_counts <- counts != year_nobs
+    if (any(wrong_counts)) {
+      warning(
+        "Tile ", tile, ": year_nobs = ", year_nobs,
+        " differs from the number of selected composites. Found ",
+        paste0(years[wrong_counts], ": ", counts[wrong_counts], collapse = ", "),
+        call. = FALSE
+      )
+    }
+    positions <- which(keep)
+    positions <- positions[order(dates[positions])]
+    dates <- dates[positions]
+    target_files <- target_files[positions]
+    if (anyDuplicated(dates)) {
+      stop("Multiple composites have the same date in tile ", tile, call. = FALSE)
+    }
+    tile_files[[tile]] <- target_files
     list(
       tile = tile,
       neighbors = neighbors,
-      force_files = force_files[neighbors],
+      force_files = tile_files,
+      ts_ids = rep(as.integer(years) * 100L, times = counts) + sequence(counts),
       pad_focal_edges = !include_adjacent,
       tile_temp_dir = tempfile(
         pattern = paste0(
@@ -154,7 +200,6 @@
     )
   })
   worker_arguments <- list(
-    ts_ids = ts_ids,
     satellite_family = satellite_family,
     composite_product = product$product,
     analysis_spec = analysis_spec,
@@ -330,7 +375,8 @@
   out_path,
   bands,
   window_cells,
-  ts_ids
+  ts_ids,
+  window_suffix = ""
 ) {
   file.path(out_path, paste0(
     "HILANDYN2_",
@@ -341,6 +387,7 @@
     ts_ids[1L],
     "_",
     ts_ids[length(ts_ids)],
+    window_suffix,
     ".tif"
   ))
 }
@@ -359,7 +406,6 @@
 
 .map_tile_worker <- function(
   task,
-  ts_ids,
   satellite_family,
   composite_product,
   analysis_spec,
@@ -369,6 +415,7 @@
   overwrite,
   map_arguments
 ) {
+  ts_ids <- task$ts_ids
   warning_messages <- character()
   half_window <- (win_side - 1L) %/% 2L
   analysis_bands <- analysis_spec$count
@@ -379,7 +426,8 @@
       task$tile_out_path,
       analysis_bands,
       win_side * win_side,
-      ts_ids
+      ts_ids,
+      if (is.null(map_arguments$window_suffix)) "" else map_arguments$window_suffix
     )
   }
   if (!overwrite && !is.null(expected_output) && file.exists(expected_output)) {
@@ -506,4 +554,47 @@
     tile = task$tile,
     skipped = FALSE
   )
+}
+
+.input_composite_window <- function(window_start, window_end) {
+  if (is.null(window_start) && is.null(window_end)) return(NULL)
+  if (is.null(window_start) || is.null(window_end)) {
+    stop("Supply both window_start and window_end, or neither", call. = FALSE)
+  }
+  # Validate MMDD using a leap year so 0229 is a valid annual bound.
+  .force_composite_windows(2000L, window_start, window_end)
+  c(window_start, window_end)
+}
+
+.input_composite_dates <- function(dates, argument) {
+  if (!inherits(dates, "Date")) {
+    if (!is.character(dates) || anyNA(dates) ||
+        any(!grepl("^[0-9]{8}$", dates))) {
+      stop(argument, " must contain valid YYYYMMDD dates", call. = FALSE)
+    }
+    dates <- as.Date(dates, format = "%Y%m%d")
+  }
+  if (any(!is.finite(dates))) {
+    stop(argument, " must contain valid YYYYMMDD dates", call. = FALSE)
+  }
+  dates
+}
+
+.input_composites_in_window <- function(dates, window) {
+  mmdd <- as.integer(format(dates, "%m%d"))
+  mmdd >= as.integer(window[1L]) & mmdd <= as.integer(window[2L])
+}
+
+.validate_composite_schedule <- function(years, year_nobs) {
+  if (!is.numeric(years) || is.complex(years) || !length(years) ||
+      !is.null(dim(years)) || any(!is.finite(years)) ||
+      any(years < 1000L | years > 9999L | years != floor(years)) ||
+      is.unsorted(years, strictly = TRUE)) {
+    stop("years must contain increasing, unique four-digit years", call. = FALSE)
+  }
+  if (!is.numeric(year_nobs) || is.complex(year_nobs) || length(year_nobs) != 1L ||
+      !is.null(dim(year_nobs)) || !is.finite(year_nobs) || year_nobs < 1L ||
+      year_nobs > 99L || year_nobs != floor(year_nobs)) {
+    stop("year_nobs must be one integer between 1 and 99", call. = FALSE)
+  }
 }

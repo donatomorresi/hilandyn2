@@ -50,6 +50,14 @@
 #'   disturbance-related change for each row of \code{x}: 1 for an increase
 #'   and -1 for a decrease from pre-change to post-change observations.
 #'   Repeat each band's direction \code{nc} times for a multi-cell kernel.
+#'   Direction is determined by pairing post-change observations in the
+#'   changepoint year with observations at the same within-year positions in
+#'   the previous year, within the neighboring changepoint bounds. When no
+#'   pairs are available, the changepoint is classified as other change (9).
+#' @param nb_change_min Minimum number of bands or indices whose change
+#'   direction must agree at the focal cell to classify a changepoint as
+#'   disturbance or greening. Must be an integer from 1 to the number of analysed
+#'   bands and indices. `NULL` (the default) requires all analysed bands and indices.
 #' @param cell_weights logical. Whether to compute cell-based weights within the
 #'   spatial kernel.
 #' @param ts_len_min integer. Minimum number of observations in the input time
@@ -163,7 +171,7 @@
 #'       nr = length(bands) * nc, ts_ids = ts_ids, cng_dir = cng_dir,
 #'       cell_weights = TRUE, sd_method = "mean_abs_dev",
 #'       noise_zscore = 99, th_min = 1.4, th_max = 1.4,
-#'       wavelet_filters = c("LA4", "LA6", "LA8"), wavelet_level = level,
+#'       wavelet_filters = c("LA4", "LA6", "LA8", "LA10"), wavelet_level = level,
 #'       sgn_mat_out = TRUE, est_mat_out = TRUE, verbose = FALSE
 #'     )
 #'   })
@@ -214,11 +222,12 @@ hilandyn2_win <- function(
   nr,
   ts_ids,
   cng_dir,
+  nb_change_min = NULL,
   cell_weights = TRUE,
   ts_len_min = 16L,
   gap_len_max = 2L,
   noise_zscore = 3,
-  wavelet_filters = c("LA4", "LA6", "LA8"),
+  wavelet_filters = c("LA4", "LA6", "LA8", "LA10"),
   wavelet_level = NULL,
   wavelet_filter_penalty = 0.1,
   acf_min = 0.2,
@@ -275,6 +284,8 @@ hilandyn2_win <- function(
       anyNA(cng_dir) || any(!cng_dir %in% c(-1, 1))) {
     stop("cng_dir must contain nr values, each either -1 or 1", call. = FALSE)
   }
+
+  nb_change_min <- .resolve_nb_change_min(nb_change_min, nb)
 
   dim(x) <- c(nr, nt)
   
@@ -384,6 +395,7 @@ hilandyn2_win <- function(
         gap_len_max,
         sd_method,
         cng_dir,
+        nb_change_min,
         noise_zscore,
         wavelet_filters,
         wavelet_level,
@@ -480,4 +492,15 @@ hilandyn2_win <- function(
       stop(e)
     }
   )
+}
+
+.resolve_nb_change_min <- function(nb_change_min, nb) {
+  if (is.null(nb_change_min)) return(nb)
+  if (!is.numeric(nb_change_min) || is.complex(nb_change_min) ||
+      length(nb_change_min) != 1L || !is.finite(nb_change_min) ||
+      nb_change_min < 1 || nb_change_min > nb ||
+      nb_change_min != floor(nb_change_min)) {
+    stop("nb_change_min must be one integer between 1 and nb", call. = FALSE)
+  }
+  nb_change_min
 }

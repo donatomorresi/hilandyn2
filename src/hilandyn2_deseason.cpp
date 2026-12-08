@@ -129,6 +129,22 @@ arma::field<arma::vec> wavelet_filters_modwt(const std::string& filter_name) {
     });
   }
 
+  // LA10 scaling coefficients in the Symlet 5 order from PyWavelets.
+  if (key == "LA10" || key == "SYM5") {
+    return make_filters_from_scaling(arma::vec{
+      0.019538882735286728,
+      -0.021101834024758855,
+      -0.17532808990845047,
+      0.016602105764522319,
+      0.63397896345821192,
+      0.72340769040242059,
+      0.1993975339773936,
+      -0.039134249302383094,
+      0.029519490925774643,
+      0.027333068345077982
+    });
+  }
+
   throw std::invalid_argument("Unsupported filter name: " + key);
 }
 

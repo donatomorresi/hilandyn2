@@ -8,7 +8,9 @@
 #' six legacy bands. `satellite_family` selects either the `SEN` or `LND` FORCE
 #' acquisitions, allowing both families to coexist in a data cube.
 #' Acquisition dates are read from the leading `YYYYMMDD` component of each BOA
-#' filename. Only acquisitions within `start_date` and `end_date` are included.
+#' filename. Each requested year is composited separately using acquisitions
+#' within that year's compositing window. Every selected tile must have at
+#' least one BOA acquisition in each requested window.
 #' Bins without valid observations remain empty (`NA`). Each bin target date
 #' is its lower temporal midpoint. Consequently, a complete 30-day
 #' calendar-month bin is dated on the 15th. 
@@ -16,9 +18,9 @@
 #' and are organized in FORCE tile directories. `INF` is always derived from the
 #' selected medoid, including when the reflectance product is GEO. Consequently,
 #' MED and GEO can coexist in one output data cube and share one
-#' method-independent
-#' `INF` file. Stable sensor IDs are SEN2A--SEN2D = 1--4 and LND04, LND05,
-#' LND07, LND08, LND09 = 1--5.
+#' method-independent `INF` file. 
+#' Stable sensor IDs are SEN2A--SEN2D = 1--4 and LND04, LND05, LND07, LND08, 
+#' LND09 = 1--5.
 #'
 #' @param FORCE_datacube Path to a FORCE data cube containing
 #'   `datacube-definition.prj` and its `X####_Y####` tile directories. A path
@@ -41,9 +43,13 @@
 #'   Shapefile), or a `SpatVector`. Available tiles intersecting the AOI are
 #'   derived from `datacube-definition.prj`. If both `tiles` and `aoi` are
 #'   supplied, only explicitly named tiles intersecting the AOI are processed.
-#' @param start_date,end_date Bounds of the compositing interval. They default
-#'   to
-#'   the first and last acquisition dates.
+#' @param years Required numeric vector of whole calendar years (1970 to 9999),
+#'   for example `2020:2024`. Years are processed in chronological order and
+#'   repeated years are ignored.
+#' @param window_start,window_end Required inclusive start and end of the
+#'   annual compositing window as `MMDD` strings, for example `"0601"` and
+#'   `"0930"`. The bounds must be valid and ordered within every requested
+#'   year. The same window is used for every selected tile.
 #' @param qai_bits Integer vector of zero-based FORCE QAI bit positions to
 #'   reject, between 0 and 15. Defaults to `c(0, 1, 2, 3, 4, 8, 9)`; see
 #'   Quality screening below. A supplied vector replaces the defaults;
@@ -60,13 +66,13 @@
 #' @param cloud_distance Distance at which the cloud-distance weighting curve is
 #'   evaluated, in the units of the FORCE DST product. Used only when
 #'   `use_weights = TRUE`.
-#' @param bin_method Either `"temporal"` or `"hybrid"`. Temporal bins divide
-#'   the requested date interval. Hybrid bins start with balanced numbers of
-#'   valid observations and reassign observations that are too far from their
-#'   temporal-bin centre.
-#' @param n_bins Positive integer number of output bins.
-#' @param hybrid_max_days Maximum distance from the initially assigned bin
-#'   centre before a hybrid-bin observation is reassigned.
+#' @param n_bins Positive integer number of output bins per year.
+#' @param days_tolerance Finite non-negative tolerance in days. The default of
+#'   `0` assigns observations directly by the temporal bin boundaries. A
+#'   positive value first distributes valid observations chronologically
+#'   across bins with balanced counts. If the absolute distance from an
+#'   observation to its assigned bin centre exceeds this tolerance, the
+#'   observation is reassigned to the closest bin centre.
 #' @param out_file Optional path to an output FORCE data-cube
 #'   root. The input `datacube-definition.prj` is copied to this directory and
 #'   products are written beneath `<out_file>/<tile>/`. MED and GEO products
@@ -88,7 +94,8 @@
 #'
 #' @return For one tile, a list with `reflectance` and `information`
 #'   `SpatRaster` objects. For multiple tiles, a named list of those product
-#'   lists. Each bin is a separate FORCE-style file when `out_file` is supplied.
+#'   lists. Within each product, bins are stacked in chronological order across
+#'   years. Each bin is a separate FORCE-style file when `out_file` is supplied.
 #'   Reflectance filenames use product type `MED` or `GEO`; paired `INF` files
 #'   contain QAI, valid-observation count, representative acquisition DOY and
 #'   year, difference from target DOY, and representative sensor ID.
@@ -123,15 +130,15 @@ hilandyn2_composite <- function(
   satellite_family = c("Sentinel-2", "Landsat"),
   tiles = NULL,
   aoi = NULL,
-  start_date = NULL,
-  end_date = NULL,
+  years,
+  window_start,
+  window_end,
   qai_bits = c(0L, 1L, 2L, 3L, 4L, 8L, 9L),
   method = c("medoid", "geomedian"),
   use_weights = FALSE,
   cloud_distance = 1500,
-  bin_method = c("temporal", "hybrid"),
   n_bins = 1L,
-  hybrid_max_days = 30,
+  days_tolerance = 0,
   out_file = NULL,
   overwrite = FALSE,
   gdal_options = c("COMPRESS=ZSTD", "BIGTIFF=YES"),
@@ -139,12 +146,32 @@ hilandyn2_composite <- function(
   num_threads = 1L
 ) {
   method <- match.arg(method)
-  bin_method <- match.arg(bin_method)
   satellite_family <- match.arg(satellite_family)
   qai_mask <- .force_qai_mask(qai_bits)
   if (!is.logical(use_weights) || length(use_weights) != 1L ||
     is.na(use_weights)) {
     stop("use_weights must be TRUE or FALSE", call. = FALSE)
+  }
+  if (missing(window_start) || missing(window_end)) {
+    stop("window_start and window_end are required", call. = FALSE)
+  }
+  if (missing(years)) {
+    stop("years is required", call. = FALSE)
+  }
+  windows <- .force_composite_windows(years, window_start, window_end)
+  n_bins <- as.integer(n_bins)
+  if (length(n_bins) != 1L || is.na(n_bins) || n_bins < 1L) {
+    stop("n_bins must be one positive integer", call. = FALSE)
+  }
+  window_days <- as.integer(windows$end_date - windows$start_date) + 1L
+  if (any(n_bins > window_days)) {
+    stop("n_bins cannot exceed the number of days in any requested compositing window",
+      call. = FALSE)
+  }
+  if (!is.numeric(days_tolerance) || length(days_tolerance) != 1L ||
+    !is.finite(days_tolerance) || days_tolerance < 0) {
+    stop("days_tolerance must be one finite non-negative number",
+      call. = FALSE)
   }
   num_cores <- as.integer(num_cores)
   if (length(num_cores) != 1L || is.na(num_cores) ||
@@ -177,11 +204,8 @@ hilandyn2_composite <- function(
     use_weights = use_weights,
     method = method,
     n_bins = n_bins,
-    bin_method = bin_method,
-    start_date = start_date,
-    end_date = end_date,
     cloud_distance = cloud_distance,
-    hybrid_max_days = hybrid_max_days,
+    days_tolerance = days_tolerance,
     overwrite = overwrite,
     num_threads = num_threads,
     gdal_options = gdal_options,
@@ -198,15 +222,16 @@ hilandyn2_composite <- function(
     future::plan(future::multisession, workers = min(num_cores, length(tasks)))
     responses <- future.apply::future_lapply(
       tasks,
-      function(task, arguments) {
+      function(task, arguments, windows) {
         worker <- get(
           ".force_composite_tile_worker",
           envir = asNamespace("hilandyn2"),
           inherits = FALSE
         )
-        do.call(worker, c(task, list(arguments = arguments)))
+        do.call(worker, c(task, list(arguments = arguments, windows = windows)))
       },
       arguments = arguments,
+      windows = windows,
       future.packages = "hilandyn2",
       future.globals = FALSE,
       future.seed = NULL
@@ -216,7 +241,7 @@ hilandyn2_composite <- function(
       tasks, function(task) {
         do.call(
           .force_composite_tile_worker,
-          c(task, list(arguments = arguments))
+          c(task, list(arguments = arguments, windows = windows))
         )
       }
     )
@@ -254,6 +279,35 @@ hilandyn2_composite <- function(
   invisible(results)
 }
 
+.force_composite_windows <- function(years, window_start, window_end) {
+  if (!is.numeric(years) || !length(years) || !is.null(dim(years)) ||
+    any(!is.finite(years)) ||
+    any(years < 1970 | years > 9999 | years != floor(years))) {
+    stop("years must be a non-empty vector of whole years from 1970 to 9999",
+      call. = FALSE)
+  }
+  years <- sort(unique(as.integer(years)))
+  date_bound <- function(value, name) {
+    if (!is.character(value) || length(value) != 1L || is.na(value) ||
+      !grepl("\\A[0-9]{4}\\z", value, perl = TRUE)) {
+      stop(name, " must be an MMDD string, such as \"0601\"", call. = FALSE)
+    }
+    dates <- as.Date(paste0(years, value), format = "%Y%m%d")
+    if (anyNA(dates)) {
+      stop(name, " is not a valid date in year(s): ",
+        paste(years[is.na(dates)], collapse = ", "), call. = FALSE)
+    }
+    dates
+  }
+  start <- date_bound(window_start, "window_start")
+  end <- date_bound(window_end, "window_end")
+  if (any(end < start)) {
+    stop("window_end must be on or after window_start within each year",
+      call. = FALSE)
+  }
+  list(year = years, start_date = start, end_date = end)
+}
+
 .force_qai_mask <- function(qai_bits) {
   if (!is.numeric(qai_bits) || is.complex(qai_bits) ||
     !is.null(dim(qai_bits)) || any(!is.finite(qai_bits)) ||
@@ -272,11 +326,10 @@ hilandyn2_composite <- function(
   use_weights = FALSE,
   method = c("medoid", "geomedian"),
   n_bins = 1L,
-  bin_method = c("temporal", "hybrid"),
-  start_date = NULL,
-  end_date = NULL,
+  start_date,
+  end_date,
   cloud_distance = 1500,
-  hybrid_max_days = 15,
+  days_tolerance,
   out_file = NULL,
   overwrite = FALSE,
   num_threads = 1L,
@@ -285,20 +338,11 @@ hilandyn2_composite <- function(
 ) {
 
   method <- match.arg(method)
-  bin_method <- match.arg(bin_method)
-  n_bins <- as.integer(n_bins)
   num_threads <- as.integer(num_threads)
   if (!is.logical(use_weights) ||
     length(use_weights) != 1L || is.na(use_weights)) {
     stop(
       "use_weights must be TRUE or FALSE",
-      call. = FALSE
-    )
-  }
-  if (length(n_bins) != 1L || is.na(n_bins) ||
-    n_bins < 1L) {
-    stop(
-      "n_bins must be one positive integer",
       call. = FALSE
     )
   }
@@ -317,15 +361,6 @@ hilandyn2_composite <- function(
       call. = FALSE
     )
   }
-  if (!is.numeric(hybrid_max_days) ||
-    length(hybrid_max_days) != 1L || !is.finite(hybrid_max_days) ||
-    hybrid_max_days < 0) {
-    stop(
-      "hybrid_max_days must be one finite non-negative number",
-      call. = FALSE
-    )
-  }
-
   datacube <- .force_datacube_input(
     FORCE_datacube,
     use_weights,
@@ -406,26 +441,8 @@ hilandyn2_composite <- function(
   )
   input_sources <- terra::sources(input)
 
-  start_date <- if (is.null(start_date))
-    min(dates) else as.Date(start_date)
-  end_date <- if (is.null(end_date))
-    max(dates) else as.Date(end_date)
-  if (is.na(start_date) ||
-    is.na(end_date) ||
-    end_date < start_date) {
-    stop(
-      "start_date and end_date must define a valid interval",
-      call. = FALSE
-    )
-  }
   total_days <- as.integer(end_date - start_date) +
     1L
-  if (n_bins > total_days) {
-    stop(
-      "n_bins cannot exceed the number of days in the compositing interval",
-      call. = FALSE
-    )
-  }
   edges <- floor(
     seq(
       0,
@@ -493,7 +510,6 @@ hilandyn2_composite <- function(
   )
   method_id <- match(method, c("medoid", "geomedian")) -
     1L
-  hybrid_binning <- identical(bin_method, "hybrid")
   products <- .force_write_composites(
     input = input,
     input_sources = input_sources,
@@ -513,10 +529,9 @@ hilandyn2_composite <- function(
     target_doys = target_doys,
     bins = n_bins,
     method = method_id,
-    hybrid_binning = hybrid_binning,
     use_weights = use_weights,
     requested_distance = cloud_distance,
-    hybrid_max_days = hybrid_max_days,
+    days_tolerance = days_tolerance,
     num_threads = num_threads,
     overwrite = overwrite,
     gdal_options = gdal_options,
@@ -555,10 +570,9 @@ hilandyn2_composite <- function(
   target_doys,
   bins,
   method,
-  hybrid_binning,
   use_weights,
   requested_distance,
-  hybrid_max_days,
+  days_tolerance,
   num_threads,
   overwrite,
   gdal_options,
@@ -700,10 +714,9 @@ hilandyn2_composite <- function(
       target_doys,
       bins,
       method,
-      hybrid_binning,
       use_weights,
       requested_distance,
-      hybrid_max_days,
+      days_tolerance,
       num_threads,
       qai_mask
     )
@@ -773,7 +786,8 @@ hilandyn2_composite <- function(
   tile_path,
   tile_name,
   out_file,
-  arguments
+  arguments,
+  windows
 ) {
   warning_messages <- character()
   tile_function <- get(
@@ -781,23 +795,35 @@ hilandyn2_composite <- function(
     envir = asNamespace("hilandyn2"),
     inherits = FALSE
   )
-  result <- withCallingHandlers(
-    do.call(
-      tile_function, c(
-        list(
-          FORCE_datacube = tile_path,
-          out_file = out_file
-        ),
-        arguments
-      )
-    ),
-    warning = function(condition) {
-      warning_messages <<- c(warning_messages, conditionMessage(condition))
-      invokeRestart("muffleWarning")
-    }
-  )
+  window_results <- lapply(seq_along(windows$year), function(i) {
+    withCallingHandlers(
+      do.call(
+        tile_function, c(
+          list(
+            FORCE_datacube = tile_path,
+            out_file = out_file,
+            start_date = windows$start_date[i],
+            end_date = windows$end_date[i]
+          ),
+          arguments
+        )
+      ),
+      warning = function(condition) {
+        warning_messages <<- c(warning_messages,
+          paste0("[", windows$year[i], "] ", conditionMessage(condition)))
+        invokeRestart("muffleWarning")
+      }
+    )
+  })
+  combine <- function(product) {
+    layers <- lapply(window_results, `[[`, product)
+    if (length(layers) == 1L) layers[[1L]] else do.call(c, layers)
+  }
   list(
-    value = result,
+    value = list(
+      reflectance = combine("reflectance"),
+      information = combine("information")
+    ),
     warnings = warning_messages,
     tile = tile_name
   )
